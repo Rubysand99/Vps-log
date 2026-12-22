@@ -5,7 +5,8 @@ const os = require('os');
 const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
+const { promisify } = require('util');
 
 const DATA = path.join(__dirname, 'data');
 const KEY = path.join(DATA, 'key.pem');
@@ -18,6 +19,7 @@ const OFFSETS = path.join(DATA, 'offsets.json');
 const SEGMENT_LINES = 5000;
 const MAX_STORE = Number(process.env.MAX_STORE_MB || 1000) * 1024 * 1024;
 const CHUNK = 1024 * 1024;
+const UPDATE_MS = Number(process.env.UPDATE_MS || 5 * 60 * 1000);
 const MAX_TEXT = 4000;
 const ERROR_RE = /error|exception|traceback|fatal|critical|unhandled|lỗi/i;
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
@@ -260,12 +262,52 @@ async function handle(req, res) {
   return send(res, 404, { error: 'Không có' });
 }
 
+const run = promisify(execFile);
+const sh = async (cmd, args) =>
+  (await run(cmd, args, { cwd: __dirname, timeout: 180000 })).stdout.trim();
+let badCommit = '';
+
+// Kéo commit mới từ GitHub; nếu phần chạy trên VPS thay đổi thì thoát để PM2 chạy lại bản mới
+async function update() {
+  await sh('git', ['fetch', '--quiet']);
+  const before = await sh('git', ['rev-parse', 'HEAD']);
+  const target = await sh('git', ['rev-parse', '@{u}']);
+  if (before === target || target === badCommit) return;
+  const changed = (await sh('git', ['diff', '--name-only', `${before}...${target}`, '--', '.']))
+    .split('\n').filter(Boolean);
+  // npm install có thể tự sửa package-lock.json, bỏ thay đổi đó để không chặn việc pull
+  await sh('git', ['checkout', '--', 'package-lock.json']);
+  await sh('git', ['merge', '--ff-only', '--quiet', target]);
+  if (!changed.length) return; // chỉ app điện thoại hoặc tài liệu thay đổi
+  try {
+    if (changed.some((f) => /package(-lock)?\.json$/.test(f))) {
+      await sh('npm', ['install', '--no-audit', '--no-fund']);
+    }
+    await sh(process.execPath, ['--check', 'agent.js']);
+  } catch (e) {
+    badCommit = target;
+    await sh('git', ['reset', '--keep', before]);
+    throw e;
+  }
+  console.log(`Đã cập nhật lên ${target.slice(0, 7)}, khởi động lại`);
+  add([{ t: Date.now(), service: SELF, kind: 'event', level: 'info', text: `Đã tự cập nhật lên ${target.slice(0, 7)}` }]);
+  process.exit(0);
+}
+
+function autoUpdate() {
+  setTimeout(async () => {
+    try { await update(); } catch (e) { console.error('Không tự cập nhật được:', e.message); }
+    autoUpdate();
+  }, UPDATE_MS);
+}
+
 pm2.connect((err) => {
   if (err) { console.error(err); process.exit(1); }
   pm2.launchBus((busErr, bus) => {
     if (busErr) { console.error(busErr); process.exit(1); }
     bus.on('process:event', onEvent);
     watch().catch((e) => { console.error(e); process.exit(1); });
+    if (process.env.AUTO_UPDATE !== '0') autoUpdate();
     https.createServer({ key: fs.readFileSync(KEY), cert: fs.readFileSync(CERT) }, (req, res) => {
       handle(req, res).catch((e) => { console.error(e); send(res, 500, { error: 'Lỗi máy chủ' }); });
     }).listen(PORT, () => console.log(`vps-log đang nghe ở cổng ${PORT}. Xem mã kết nối: npm run pair`));

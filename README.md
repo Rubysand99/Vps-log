@@ -34,8 +34,9 @@ Nhà cung cấp VPS có tường lửa riêng thì mở thêm cổng TCP 8787.
 
 ## Cập nhật
 
-```bash
-cd ~/Vps-log && git pull && pm2 restart vps-log
-```
+`vps-log` tự kiểm tra GitHub mỗi 5 phút, có commit mới thì tự pull và chạy lại.
+Tắt: `AUTO_UPDATE=0 pm2 restart vps-log --update-env`.
+
+App điện thoại không tự cập nhật, tải APK mới ở mục Releases.
 
 - Một dòng được coi là lỗi khi chứa: error, exception, traceback, fatal, critical, unhandled, lỗi.

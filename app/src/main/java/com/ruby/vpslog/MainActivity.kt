@@ -179,7 +179,9 @@ class MainActivity : Activity() {
         val power = getSystemService(PowerManager::class.java)
         val battery = if (power.isIgnoringBatteryOptimizations(packageName)) "Pin: đã cho chạy nền ✓"
         else "Cho phép chạy nền (tắt tối ưu pin)"
-        val items = arrayOf("Đổi mã kết nối", battery, "Xoá log đã lưu", "Xuất ra file")
+        val saver = Config.prefs(this).getBoolean("saver", true)
+        val saverLabel = "Tiết kiệm pin khi tắt màn hình: " + if (saver) "BẬT" else "TẮT"
+        val items = arrayOf("Đổi mã kết nối", battery, "Xoá log đã lưu", "Xuất ra file", saverLabel)
         AlertDialog.Builder(this).setItems(items) { _, which ->
             when (which) {
                 0 -> askCode()
@@ -187,6 +189,11 @@ class MainActivity : Activity() {
                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 )
                 3 -> chooseExportFile()
+                4 -> {
+                    Config.prefs(this).edit().putBoolean("saver", !saver).apply()
+                    if (Config.load(this) != null) LogService.start(this)
+                    toast(if (saver) "Đã tắt tiết kiệm pin" else "Đã bật tiết kiệm pin")
+                }
                 2 -> confirm("Xoá toàn bộ log đã lưu trong máy?") {
                     db.clear()
                     shownState = ""

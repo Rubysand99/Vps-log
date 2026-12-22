@@ -30,6 +30,7 @@ Nhà cung cấp VPS có tường lửa riêng thì mở thêm cổng TCP 8787.
 - Ai có mã kết nối thì xem được log và khởi động lại được dịch vụ. Đổi mã: xoá `server/data/token`, `pm2 restart vps-log`, `npm run pair`.
 - VPS lưu log trong `server/data/store` (tối đa 1000 MB, đổi bằng `MAX_STORE_MB`); app lưu không giới hạn.
 - `vps-log` đọc file log của PM2 nên khi nó tạm tắt rồi chạy lại vẫn lấy đủ (giờ ghi là giờ đọc được). Log bị `pm2 flush` hoặc logrotate trong lúc đó thì mất.
+- **Tiết kiệm pin** (bật sẵn): khi tắt màn hình, app chỉ lấy log khoảng 5 phút một lần, nên thông báo lỗi đến trễ. Máy ngủ sâu có thể trễ hơn (khoảng 10 phút hoặc hơn).
 - Xuất file: **Cài đặt → Xuất ra file** (theo bộ lọc đang chọn).
 
 ## Cập nhật

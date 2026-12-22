@@ -162,7 +162,10 @@ class MainActivity : Activity() {
                     askCode()
                 } else {
                     val old = Config.load(this)
-                    if (old != null && old.fingerprint != Config.parse(code)?.fingerprint) db.clear()
+                    if (old != null && old.fingerprint != Config.parse(code)?.fingerprint) {
+                        db.clear()
+                        Config.prefs(this).edit().remove("cursor").apply()
+                    }
                     Config.prefs(this).edit().putString("code", code.trim()).apply()
                     LogService.start(this)
                 }
@@ -176,13 +179,14 @@ class MainActivity : Activity() {
         val power = getSystemService(PowerManager::class.java)
         val battery = if (power.isIgnoringBatteryOptimizations(packageName)) "Pin: đã cho chạy nền ✓"
         else "Cho phép chạy nền (tắt tối ưu pin)"
-        val items = arrayOf("Đổi mã kết nối", battery, "Xoá log đã lưu")
+        val items = arrayOf("Đổi mã kết nối", battery, "Xoá log đã lưu", "Xuất ra file")
         AlertDialog.Builder(this).setItems(items) { _, which ->
             when (which) {
                 0 -> askCode()
                 1 -> startActivity(
                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 )
+                3 -> chooseExportFile()
                 2 -> confirm("Xoá toàn bộ log đã lưu trong máy?") {
                     db.clear()
                     shownState = ""
@@ -191,6 +195,44 @@ class MainActivity : Activity() {
                 }
             }
         }.show()
+    }
+
+    private fun selectedService() = names.getOrNull(services.selectedItemPosition - 1)
+
+    private fun chooseExportFile() {
+        val name = "vps-log-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".txt"
+        startActivityForResult(
+            Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TITLE, name),
+            EXPORT
+        )
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val uri = data?.data
+        if (requestCode != EXPORT || resultCode != RESULT_OK || uri == null) return
+        // Xuất theo bộ lọc đang chọn; không lọc thì là toàn bộ log
+        val service = selectedService()
+        val onlyErrors = errorsOnly.isChecked
+        val term = search.text.toString()
+        toast("Đang xuất file...")
+        background({
+            val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+            val output = contentResolver.openOutputStream(uri, "wt") ?: error("Không mở được file")
+            output.bufferedWriter().use { writer ->
+                db.all(service, onlyErrors, term) { lines ->
+                    var count = 0
+                    for (l in lines) {
+                        writer.write("${format.format(Date(l.time))} [${l.service}] ${l.text}\n")
+                        count++
+                    }
+                    count
+                }
+            }
+        }) { toast("Đã xuất $it dòng") }
     }
 
     private fun confirm(message: String, action: () -> Unit) {
@@ -258,6 +300,7 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val EXPORT = 2
         const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     }

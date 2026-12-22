@@ -63,13 +63,16 @@ class LogService : Service() {
             try {
                 // wait=0 ở lần đầu để biết ngay là đã kết nối được
                 val wait = if (status == CONNECTED) 25 else 0
-                val array = api.request("/logs?after=${db.lastId()}&wait=$wait").getJSONArray("lines")
+                val array = api.request("/logs?after=${cursor(db)}&wait=$wait").getJSONArray("lines")
                 if (worker !== me) return
                 val lines = (0 until array.length()).map {
                     val o = array.getJSONObject(it)
                     Line(o.getLong("id"), o.getLong("t"), o.getString("service"), o.getString("level"), o.getString("text"))
                 }
-                if (lines.isNotEmpty()) db.insert(lines)
+                if (lines.isNotEmpty()) {
+                    db.insert(lines)
+                    Config.prefs(this).edit().putLong("cursor", lines.last().id).apply()
+                }
                 lines.filter { it.level != "info" }.forEach(::alert)
                 failingSince = 0
                 reportedDown = false
@@ -91,6 +94,10 @@ class LogService : Service() {
             }
         }
     }
+
+    // Vị trí đã nhận, tách riêng để xoá log trong app không làm tải lại từ đầu
+    private fun cursor(db: LogDb): Long =
+        Config.prefs(this).getLong("cursor", -1).takeIf { it >= 0 } ?: db.lastId()
 
     // Mỗi dịch vụ báo tối đa 1 lần mỗi phút; bỏ qua lỗi cũ hơn 10 phút
     private fun alert(line: Line) {

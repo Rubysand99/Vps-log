@@ -35,8 +35,6 @@ class LogDb private constructor(context: Context) : SQLiteOpenHelper(context, "l
                 }
                 db.insertWithOnConflict("logs", null, values, SQLiteDatabase.CONFLICT_IGNORE)
             }
-            // Giữ tối đa 100.000 dòng mới nhất
-            db.execSQL("DELETE FROM logs WHERE id <= (SELECT id FROM logs ORDER BY id DESC LIMIT 1 OFFSET 100000)")
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -56,7 +54,16 @@ class LogDb private constructor(context: Context) : SQLiteOpenHelper(context, "l
         }
 
     /** 500 dòng mới nhất khớp bộ lọc, cũ trước mới sau. */
-    fun query(service: String?, errorsOnly: Boolean, search: String): List<Line> {
+    fun query(service: String?, errorsOnly: Boolean, search: String): List<Line> =
+        select(service, errorsOnly, search, "ORDER BY id DESC LIMIT 500") { it.toList().asReversed() }
+
+    /** Duyệt mọi dòng khớp bộ lọc, cũ trước mới sau, không giới hạn số lượng. */
+    fun <T> all(service: String?, errorsOnly: Boolean, search: String, use: (Sequence<Line>) -> T): T =
+        select(service, errorsOnly, search, "ORDER BY id", use)
+
+    private fun <T> select(
+        service: String?, errorsOnly: Boolean, search: String, order: String, use: (Sequence<Line>) -> T,
+    ): T {
         val where = mutableListOf("1")
         val args = mutableListOf<String>()
         if (service != null) {
@@ -69,13 +76,12 @@ class LogDb private constructor(context: Context) : SQLiteOpenHelper(context, "l
             args += "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         }
         val sql = "SELECT id, time, service, level, text FROM logs WHERE " +
-            where.joinToString(" AND ") + " ORDER BY id DESC LIMIT 500"
+            where.joinToString(" AND ") + " " + order
         return readableDatabase.rawQuery(sql, args.toTypedArray()).use {
-            buildList {
-                while (it.moveToNext()) {
-                    add(Line(it.getLong(0), it.getLong(1), it.getString(2), it.getString(3), it.getString(4)))
-                }
-            }.asReversed()
+            use(generateSequence {
+                if (it.moveToNext()) Line(it.getLong(0), it.getLong(1), it.getString(2), it.getString(3), it.getString(4))
+                else null
+            })
         }
     }
 

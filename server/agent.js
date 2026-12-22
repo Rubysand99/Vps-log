@@ -91,9 +91,9 @@ function add(items) {
   let i = 0;
   while (i < items.length) {
     if (!segments.length || segCount >= SEGMENT_LINES) {
+      prune(); // dọn trước khi thêm file mới (file mới chưa có trên đĩa)
       segments.push(nextId);
       segCount = 0;
-      prune();
     }
     const part = items.slice(i, i + SEGMENT_LINES - segCount);
     const rows = part.map((l) => JSON.stringify({ id: nextId++, ...l }) + '\n').join('');

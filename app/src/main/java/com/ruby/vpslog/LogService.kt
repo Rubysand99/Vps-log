@@ -1,0 +1,134 @@
+package com.ruby.vpslog
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+
+/** Chạy nền: nhận log từ VPS, lưu vào máy và báo khi có lỗi. */
+class LogService : Service() {
+    private var worker: Thread? = null
+    private val lastAlert = HashMap<String, Long>()
+    private val manager by lazy { getSystemService(NotificationManager::class.java) }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        manager.createNotificationChannel(
+            NotificationChannel(STATUS, "Trạng thái kết nối", NotificationManager.IMPORTANCE_MIN)
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(ALERTS, "Lỗi dịch vụ", NotificationManager.IMPORTANCE_HIGH)
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(1, notification(STATUS, "VPS Log", "Đang kết nối..."))
+        val config = Config.load(this)
+        if (config == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        worker?.interrupt()
+        worker = Thread { run(config) }.also { it.start() }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        worker?.interrupt()
+        worker = null
+        super.onDestroy()
+    }
+
+    private fun run(config: Config) {
+        val api = Api(config)
+        val db = LogDb.get(this)
+        val me = Thread.currentThread()
+        var failingSince = 0L
+        var reportedDown = false
+        var status = ""
+        fun setStatus(text: String) {
+            if (text != status) {
+                status = text
+                manager.notify(1, notification(STATUS, "VPS Log", text))
+            }
+        }
+        while (worker === me && !me.isInterrupted) {
+            try {
+                // wait=0 ở lần đầu để biết ngay là đã kết nối được
+                val wait = if (status == CONNECTED) 25 else 0
+                val array = api.request("/logs?after=${db.lastId()}&wait=$wait").getJSONArray("lines")
+                if (worker !== me) return
+                val lines = (0 until array.length()).map {
+                    val o = array.getJSONObject(it)
+                    Line(o.getLong("id"), o.getLong("t"), o.getString("service"), o.getString("level"), o.getString("text"))
+                }
+                if (lines.isNotEmpty()) db.insert(lines)
+                lines.filter { it.level != "info" }.forEach(::alert)
+                failingSince = 0
+                reportedDown = false
+                setStatus(CONNECTED)
+            } catch (e: Exception) {
+                if (worker !== me) return
+                val now = System.currentTimeMillis()
+                if (failingSince == 0L) failingSince = now
+                setStatus("Mất kết nối: ${e.message}")
+                if (!reportedDown && now - failingSince > 120_000) {
+                    reportedDown = true
+                    manager.notify(2, notification(ALERTS, "Mất kết nối VPS", "Không liên lạc được hơn 2 phút"))
+                }
+                try {
+                    Thread.sleep(10_000)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
+        }
+    }
+
+    // Mỗi dịch vụ báo tối đa 1 lần mỗi phút; bỏ qua lỗi cũ hơn 10 phút
+    private fun alert(line: Line) {
+        val now = System.currentTimeMillis()
+        if (now - line.time > 600_000) return
+        val important = line.level == "alert"
+        val key = line.service + line.level
+        if (!important && now - (lastAlert[key] ?: 0) < 60_000) return
+        lastAlert[key] = now
+        manager.notify(key.hashCode(), notification(ALERTS, line.service, line.text))
+    }
+
+    private fun notification(channel: String, title: String, text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, channel)
+            .setSmallIcon(R.drawable.ic_log)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setAutoCancel(channel == ALERTS)
+            .build()
+    }
+
+    companion object {
+        private const val STATUS = "status"
+        private const val ALERTS = "alerts"
+        private const val CONNECTED = "Đã kết nối VPS"
+
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, LogService::class.java))
+        }
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Config.load(context) != null) LogService.start(context)
+    }
+}

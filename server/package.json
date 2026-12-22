@@ -1,0 +1,9 @@
+{
+  "name": "vps-log-agent",
+  "version": "1.0.0",
+  "private": true,
+  "main": "agent.js",
+  "scripts": { "start": "node agent.js", "pair": "node agent.js --pair" },
+  "engines": { "node": ">=16" },
+  "dependencies": { "pm2": "^6.0.0" }
+}

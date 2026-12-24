@@ -1,6 +1,7 @@
 # VPS Log
 
-Xem và lưu log các dịch vụ PM2 trên VPS bằng điện thoại Android.
+Xem và lưu log trên VPS bằng điện thoại Android: PM2, dịch vụ hệ thống (systemd), Docker và nginx.
+Chương trình chạy trong `screen`/`tmux` không ghi log ra đâu nên không đọc được. Nút khởi động lại chỉ dùng cho PM2.
 
 ## 1. Cài trên VPS (làm 1 lần)
 

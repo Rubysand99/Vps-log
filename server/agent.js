@@ -5,7 +5,8 @@ const os = require('os');
 const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
-const { execFile, execFileSync } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
+const readline = require('readline');
 const { promisify } = require('util');
 
 const DATA = path.join(__dirname, 'data');
@@ -19,6 +20,9 @@ const OFFSETS = path.join(DATA, 'offsets.json');
 const SEGMENT_LINES = 5000;
 const MAX_STORE = Number(process.env.MAX_STORE_MB || 1000) * 1024 * 1024;
 const CHUNK = 1024 * 1024;
+const NGINX_DIR = process.env.NGINX_DIR || '/var/log/nginx';
+const DOCKER_DIR = process.env.DOCKER_DIR || '/var/lib/docker/containers';
+const CURSOR = path.join(DATA, 'journal.cursor');
 const UPDATE_MS = Number(process.env.UPDATE_MS || 5 * 60 * 1000);
 const MAX_TEXT = 4000;
 const ERROR_RE = /error|exception|traceback|fatal|critical|unhandled|lỗi/i;
@@ -123,14 +127,31 @@ function linesAfter(after, limit) {
 const firstRun = !fs.existsSync(OFFSETS);
 let offsets = {};
 try { offsets = JSON.parse(fs.readFileSync(OFFSETS, 'utf8')); } catch { /* chưa có */ }
-let files = new Map(); // đường dẫn -> { service, kind }
+let files = new Map(); // đường dẫn -> { service, kind, format, skipOld }
 
-function follow(file, { service, kind }, skipOld) {
+// Đổi một dòng trong file thành { text, level }
+function parseLine(raw, format) {
+  let line = raw;
+  let kind;
+  if (format === 'docker') {
+    try {
+      const o = JSON.parse(raw);
+      line = String(o.log);
+      kind = o.stream === 'stderr' ? 'err' : 'out';
+    } catch { /* giữ nguyên dòng */ }
+  }
+  const text = line.replace(ANSI_RE, '').trimEnd().slice(0, MAX_TEXT);
+  // log truy cập web: chỉ coi là lỗi khi máy chủ trả mã 5xx
+  const bad = format === 'access' ? /" 5\d\d /.test(text) : ERROR_RE.test(text);
+  return { text, kind, level: bad ? 'error' : 'info' };
+}
+
+function follow(file, { service, kind, format, skipOld: ignoreOld }, skipOld) {
   let stat;
   try { stat = fs.statSync(file); } catch { return false; }
   if (!stat.isFile()) return false;
   let pos = offsets[file];
-  if (!pos) pos = offsets[file] = { ino: stat.ino, at: skipOld ? stat.size : 0 };
+  if (!pos) pos = offsets[file] = { ino: stat.ino, at: skipOld || ignoreOld ? stat.size : 0 };
   // file bị xoá trắng hoặc thay mới (pm2 flush, logrotate)
   if (pos.ino !== stat.ino || stat.size < pos.at) { pos.ino = stat.ino; pos.at = 0; }
   if (stat.size === pos.at) return false;
@@ -147,8 +168,8 @@ function follow(file, { service, kind }, skipOld) {
   const t = Date.now();
   const items = [];
   for (const raw of buf.toString('utf8', 0, end).split('\n')) {
-    const text = raw.replace(ANSI_RE, '').trimEnd().slice(0, MAX_TEXT);
-    if (text) items.push({ t, service, kind, level: ERROR_RE.test(text) ? 'error' : 'info', text });
+    const line = parseLine(raw, format);
+    if (line.text) items.push({ t, service, kind: line.kind || kind, level: line.level, text: line.text });
   }
   add(items);
   pos.at += end;
@@ -176,7 +197,83 @@ async function findFiles() {
       if (file) found.set(file, { service: p.name, kind });
     }
   }
+  // nginx ghi log ra file riêng, không qua journal
+  for (const name of listDir(NGINX_DIR)) {
+    if (!name.endsWith('.log')) continue;
+    found.set(path.join(NGINX_DIR, name), {
+      service: `nginx-${name.slice(0, -4)}`, kind: 'out',
+      format: name.includes('access') ? 'access' : undefined, skipOld: true,
+    });
+  }
+  for (const id of listDir(DOCKER_DIR)) {
+    let name = id.slice(0, 12);
+    try {
+      name = JSON.parse(fs.readFileSync(path.join(DOCKER_DIR, id, 'config.v2.json'), 'utf8')).Name.replace(/^\//, '');
+    } catch { /* dùng tạm mã container */ }
+    found.set(path.join(DOCKER_DIR, id, `${id}-json.log`),
+      { service: `docker:${name}`, kind: 'out', format: 'docker', skipOld: true });
+  }
   files = found;
+}
+
+function listDir(dir) {
+  try { return fs.readdirSync(dir); } catch { return []; }
+}
+
+// Một dòng journal -> log. Bỏ qua PM2 (đã đọc từ file) và log chặn cổng của tường lửa.
+function journalItem(o) {
+  const unit = o._SYSTEMD_UNIT || '';
+  if (unit.startsWith('pm2-')) return null;
+  const message = Array.isArray(o.MESSAGE) ? Buffer.from(o.MESSAGE).toString('utf8') : String(o.MESSAGE || '');
+  const text = message.replace(ANSI_RE, '').trimEnd().slice(0, MAX_TEXT);
+  if (!text || text.includes('[UFW ')) return null;
+  const service = unit.endsWith('.service') && !unit.startsWith('user@')
+    ? unit.slice(0, -8) : o.SYSLOG_IDENTIFIER || o._COMM || 'system';
+  // máy chủ SSH công khai bị dò mật khẩu liên tục, không coi là lỗi để khỏi báo dồn dập
+  const bad = !/^sshd?(@|$)/.test(service) && (Number(o.PRIORITY) <= 3 || ERROR_RE.test(text));
+  const t = Math.floor(Number(o.__REALTIME_TIMESTAMP) / 1000) || Date.now();
+  return { t, service, kind: 'journal', level: bad ? 'error' : 'info', text };
+}
+
+let journal;
+process.on('exit', () => journal && journal.kill());
+
+// Đọc journal của systemd, nhớ vị trí để không sót khi vps-log tạm tắt
+function followJournal() {
+  let cursor = '';
+  try { cursor = fs.readFileSync(CURSOR, 'utf8').trim(); } catch { /* lần đầu */ }
+  const args = ['-f', '-o', 'json', '--no-pager',
+    ...(cursor ? ['--no-tail', `--after-cursor=${cursor}`] : ['-n', '0'])];
+  const child = spawn('journalctl', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+  let items = [];
+  let timer;
+  let got = false;
+  const flush = () => {
+    clearTimeout(timer);
+    timer = null;
+    add(items);
+    items = [];
+    if (cursor) fs.writeFileSync(CURSOR, cursor, { mode: 0o600 });
+  };
+  const safeFlush = () => { try { flush(); } catch (e) { console.error(e.message); } };
+  readline.createInterface({ input: child.stdout }).on('line', (row) => {
+    let o;
+    try { o = JSON.parse(row); } catch { return; }
+    got = true;
+    cursor = o.__CURSOR || cursor;
+    const item = journalItem(o);
+    if (item) items.push(item);
+    if (items.length >= 1000) safeFlush();
+    else if (!timer) timer = setTimeout(safeFlush, 500);
+  });
+  child.on('error', (e) => console.error('Không đọc được journal:', e.message));
+  child.on('close', (code) => {
+    safeFlush();
+    // vị trí cũ không còn hợp lệ thì bỏ, đọc từ hiện tại
+    if (code && !got && cursor) fs.rmSync(CURSOR, { force: true });
+    setTimeout(followJournal, 10000);
+  });
+  journal = child;
 }
 
 async function watch() {
@@ -307,6 +404,7 @@ pm2.connect((err) => {
     if (busErr) { console.error(busErr); process.exit(1); }
     bus.on('process:event', onEvent);
     watch().catch((e) => { console.error(e); process.exit(1); });
+    followJournal();
     if (process.env.AUTO_UPDATE !== '0') autoUpdate();
     https.createServer({ key: fs.readFileSync(KEY), cert: fs.readFileSync(CERT) }, (req, res) => {
       handle(req, res).catch((e) => { console.error(e); send(res, 500, { error: 'Lỗi máy chủ' }); });

@@ -36,8 +36,9 @@ Nhà cung cấp VPS có tường lửa riêng thì mở thêm cổng TCP 8787.
 
 ## Cập nhật
 
-`vps-log` tự kiểm tra GitHub mỗi 5 phút, có commit mới thì tự pull và chạy lại.
-Tắt: `AUTO_UPDATE=0 pm2 restart vps-log --update-env`.
+Cập nhật bằng tay trong thư mục `Vps-log`: `git pull && cd server && npm install && pm2 restart vps-log`.
+
+Tự cập nhật mặc định **tắt** (ai chiếm được GitHub sẽ chiếm được VPS). Muốn bật (kiểm tra mỗi 5 phút): `AUTO_UPDATE=1 pm2 restart vps-log --update-env`.
 
 App điện thoại không tự cập nhật, tải APK mới ở mục Releases.
 

@@ -405,7 +405,7 @@ pm2.connect((err) => {
     bus.on('process:event', onEvent);
     watch().catch((e) => { console.error(e); process.exit(1); });
     followJournal();
-    if (process.env.AUTO_UPDATE !== '0') autoUpdate();
+    if (process.env.AUTO_UPDATE === '1') autoUpdate(); // mặc định tắt: chạy code mới từ GitHub phải do bạn bật
     https.createServer({ key: fs.readFileSync(KEY), cert: fs.readFileSync(CERT) }, (req, res) => {
       handle(req, res).catch((e) => { console.error(e); send(res, 500, { error: 'Lỗi máy chủ' }); });
     }).listen(PORT, () => console.log(`vps-log đang nghe ở cổng ${PORT}. Xem mã kết nối: npm run pair`));

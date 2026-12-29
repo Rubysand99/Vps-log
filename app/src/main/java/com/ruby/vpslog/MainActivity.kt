@@ -21,15 +21,13 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.text.SimpleDateFormat
@@ -40,7 +38,9 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val db by lazy { LogDb.get(this) }
     private lateinit var search: EditText
-    private lateinit var services: Spinner
+    private lateinit var tabs: LinearLayout
+    private lateinit var tabScroll: HorizontalScrollView
+    private var selected: String? = null // null = tất cả dịch vụ
     private lateinit var errorsOnly: CheckBox
     private lateinit var list: ListView
     private val logs = LogAdapter()
@@ -65,11 +65,10 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(s: Editable?) = refresh()
             })
         }
-        services = Spinner(this).apply {
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, position: Int, id: Long) = refresh()
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
+        tabs = LinearLayout(this)
+        tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabs)
         }
         errorsOnly = CheckBox(this).apply {
             text = "Chỉ lỗi"
@@ -85,10 +84,6 @@ class MainActivity : Activity() {
                 true
             }
         }
-        val filters = LinearLayout(this).apply {
-            addView(services, LinearLayout.LayoutParams(0, WRAP, 1f))
-            addView(errorsOnly)
-        }
         val buttons = LinearLayout(this).apply {
             addView(button("Khởi động lại") { chooseRestart() }, LinearLayout.LayoutParams(0, WRAP, 1f))
             addView(button("Cài đặt") { showSettings() }, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -96,7 +91,8 @@ class MainActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(search)
-            addView(filters)
+            addView(tabScroll)
+            addView(errorsOnly)
             addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
             addView(buttons)
         })
@@ -129,15 +125,12 @@ class MainActivity : Activity() {
     private fun refresh() {
         if (!::list.isInitialized) return
         val current = db.services()
-        if (current != names || services.adapter == null) {
-            val selected = names.getOrNull(services.selectedItemPosition - 1)
+        if (current != names || tabs.childCount == 0) {
             names = current
-            services.adapter = ArrayAdapter(
-                this, android.R.layout.simple_spinner_dropdown_item, listOf("Tất cả dịch vụ") + names
-            )
-            services.setSelection(names.indexOf(selected) + 1)
+            if (selected !in names) selected = null
+            buildTabs()
         }
-        val service = names.getOrNull(services.selectedItemPosition - 1)
+        val service = selected
         val term = search.text.toString()
         val state = "$service|${errorsOnly.isChecked}|$term|${db.lastId()}"
         if (state == shownState) return
@@ -147,6 +140,27 @@ class MainActivity : Activity() {
         logs.lines = db.query(service, errorsOnly.isChecked, term)
         logs.notifyDataSetChanged()
         if (atBottom || filterChanged) list.setSelection(logs.count - 1)
+    }
+
+    // Mỗi dịch vụ một tab, vuốt ngang để xem thêm
+    private fun buildTabs() {
+        tabs.removeAllViews()
+        for (name in listOf<String?>(null) + names) {
+            tabs.addView(TextView(this).apply {
+                text = name ?: "Tất cả"
+                textSize = 15f
+                setPadding(36, 24, 36, 24)
+                val active = name == selected
+                setTextColor(if (active) Color.WHITE else Color.GRAY)
+                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                setBackgroundColor(if (active) Color.rgb(46, 125, 50) else Color.TRANSPARENT)
+                setOnClickListener {
+                    selected = name
+                    buildTabs()
+                    refresh()
+                }
+            })
+        }
     }
 
     private fun askCode() {
@@ -204,8 +218,6 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun selectedService() = names.getOrNull(services.selectedItemPosition - 1)
-
     private fun chooseExportFile() {
         val name = "vps-log-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".txt"
         startActivityForResult(
@@ -222,7 +234,7 @@ class MainActivity : Activity() {
         val uri = data?.data
         if (requestCode != EXPORT || resultCode != RESULT_OK || uri == null) return
         // Xuất theo bộ lọc đang chọn; không lọc thì là toàn bộ log
-        val service = selectedService()
+        val service = selected
         val onlyErrors = errorsOnly.isChecked
         val term = search.text.toString()
         toast("Đang xuất file...")
@@ -294,7 +306,8 @@ class MainActivity : Activity() {
                 setPadding(16, 4, 16, 4)
             }
             val line = lines[position]
-            view.text = "${format.format(Date(line.time))} [${line.service}] ${line.text}"
+            val from = if (selected == null) "[${line.service}] " else ""
+            view.text = "${format.format(Date(line.time))} $from${line.text}"
             view.setTextColor(
                 when (line.level) {
                     "error" -> Color.rgb(255, 110, 110)
